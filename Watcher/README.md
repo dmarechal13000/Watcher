@@ -5,79 +5,70 @@ Developed by [Thales Group CERT](https://github.com/thalesgroup-cert).
 # Install Watcher
 
 ## Prerequisites
-- [Install docker](https://docs.docker.com/install/)
+- [Docker](https://docs.docker.com/install/) with Docker Compose v2 (`docker compose`)
+- `make` (optional: every `make` target below is a thin wrapper around a script of `deployment/scripts/` or a `docker compose` command, see [deployment/Makefile](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/Makefile))
+- `git`
 
 ## Launch watcher
 
-### With docker command
-- Grab the `docker-compose.yml`, `.env.example` and the `Searx` directory (keep the directory structure). The screenshot service is a published image, pulled with the others.
-- Copy `.env.example` to `.env` (the `.env` is not versioned: it is yours) and fill it in. According to your existing infrastructure you may need to configure **Watcher settings** in it ([Static configuration](#static-configuration)).
-- The application uses **SearxNG** as the meta search engine.
-- `docker compose up`
+Watcher is deployed with **Docker Compose**, from the `deployment/` directory of the repository. It starts every service Watcher needs: the Watcher application, its MySQL database, SearxNG (Data Leak searches), CertStream (Certificate Transparency), the screenshot service, the local AI (llama.cpp) and Traefik (TLS reverse proxy).
 
-This should run Docker containers.
+### Install
 
-Please wait until you see:
+    git clone https://github.com/thalesgroup-cert/Watcher.git
+    cd Watcher
 
-    watcher          | db_watcher is up, starting Watcher.
-    watcher          | Performing system checks...
-    watcher          | 
-    watcher          | System check identified no issues (0 silenced).
-    watcher          | [11/May/2026 12:26:52] INFO | gunicorn: Starting gunicorn
-    watcher          | [11/May/2026 12:26:52] INFO | gunicorn: Listening at: http://0.0.0.0:9002 (1)
+    # Application settings (Django): edit it afterwards, see "Static configuration" below
+    cp .env.example .env
 
-- Try to access Watcher on http://0.0.0.0:9002 or http://yourserverip:9002.
-- `CONTROL-C`
-- `docker compose down` to stop all containers.
+    cd deployment
+    make init     # creates deployment/.env, checks the directories and generates the TLS certificates
+    make up       # creates the network, pulls the images and starts the stack
 
-### Simplify method
-Use the deployment helper commands from the repository root:
+Before the first `make up`, change `DB_PASSWORD` and `DB_ROOT_PASSWORD` in `deployment/.env`: they are only applied when the database is created.
 
-Initialize **your local configuration once**, from the repository root: `cp .env.example .env` (this `.env` is the one of the root `docker-compose.yml`, on port 9002; `make init` below creates `deployment/.env`, a second file for the deployment, on port 9020)
-
-**And after:** 
-
-    cd ../deployment
-    make init
-    make up
-
-**On first run**:
+**On first run**, initialize the database and create the first administrator:
 
     make migrate
     make superuser
     make populate-db
 
-Then **access Watcher on**:
+Then **access Watcher on** http://localhost:9020 (`WATCHER_PORT` in `deployment/.env`). This port is only bound to the host's loopback interface: to access Watcher from other machines, go through Traefik (see [Access Watcher remotely](#access-watcher-remotely-within-your-server-instance)).
 
-- http://0.0.0.0:9020 (default deployment port)
-- or your configured domain/port from `deployment/.env`
+The local AI container downloads its model (about 500 MB) at its first start: follow it with `docker compose logs -f llm` (from the `deployment/` directory), it is ready at the line `listening on`.
 
-Deployment configuration is centralized in `deployment/.env` (generated from `deployment/.env.example`).
-Set your secrets there, especially `DJANGO_SECRET_KEY`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_ROOT_PASSWORD`.
+Stop the stack with `make down`.
+
+### The two configuration files
+
+Watcher is configured by **two** `.env` files, both created from a committed `.env.example` template and never committed themselves. **Each variable belongs to exactly one of them:**
+
+| File | Contains | Examples |
+|---|---|---|
+| `deployment/.env` | Everything Docker Compose needs (also passed to the Watcher container) | `WATCHER_VERSION`, `WATCHER_PORT`, `DOMAIN_CORP`, network, `TZ`, `DB_USER`, `DB_PASSWORD`, `DB_ROOT_PASSWORD`, `SEARX_*`, `CA_PATH`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `LOCAL_LLM_HF_REPO` |
+| `.env` (repository root) | Django application settings | `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, SMTP, LDAP, OIDC, MISP, TheHive, Slack, Citadel, LLM providers, CyberWatch feeds, `DATA_LEAK_SEARX_URL` |
+
+> **Warning:** do not define a variable in both files. `deployment/.env` is loaded last and silently overrides the root `.env`. See [deployment/README.md](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/README.md#configuration).
 
 ### Migrate
-Updates the state of the database in accordance with all current models and migrations. Migrations, their relationships 
-with applications...
+Updates the state of the database in accordance with all current models and migrations.
 
-    docker compose down
-    docker compose run watcher bash
-    python manage.py migrate
-    
+    # from the deployment/ directory
+    make migrate
+
 ### Create admin user
 You will need to create the first superuser to access the `/admin` page.
 
-    docker compose down
-    docker compose run watcher bash
-    python manage.py createsuperuser
+    # from the deployment/ directory
+    make superuser
 
 ### Populate your database
 Populate your database with hundred of banned words and RSS sources related to Cyber Security.
 
-Use `populate_db` script:
+    # from the deployment/ directory
+    make populate-db
 
-    docker compose down
-    docker compose run watcher bash
-    python manage.py populate_db
+No `make`? From the `deployment/` directory, `make migrate` is `docker compose run --rm watcher python manage.py migrate`; `make superuser` and `make populate-db` are `docker compose exec watcher python manage.py createsuperuser` (or `populate_db`), with the stack started. See [deployment/Makefile](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/Makefile) for the others.
 
 ### Good to know
 The first time you run Watcher, you will not have any new threats on the homepage, this is normal.
@@ -87,7 +78,7 @@ You just have to wait for Watcher to crawl the Internet. This will happen every 
 ## Static configuration
 Most of the settings can be modified from the `/admin` page.
 
-There are other settings located in the `.env` file that you can configure.
+There are other settings located in the `.env` file at the repository root (the Django settings) that you can configure. Unless stated otherwise, the variables of this section belong to that file; the ones Docker Compose needs (time zone, database credentials, proxy...) belong to `deployment/.env` (see [The two configuration files](#the-two-configuration-files)).
 
 Many of the external-integration settings below (SMTP, Slack, MISP, TheHive, Citadel, CyberWatch feeds, LLM providers) can also be viewed, overridden, and tested live from the [Connectors](#connectors) page, without editing the `.env` file.
 
@@ -102,29 +93,43 @@ There is one by default but consider to change it in the `.env` file:
 
     DJANGO_SECRET_KEY=[large random value]
     
-Time Zone settings in the `.env` file:
+Time Zone settings, in the `deployment/.env` file:
 
     # Time Zone
     TZ=Europe/Paris
 
+Change the database credentials too, in `deployment/.env`, **before the first start** (they are only applied when the database is created):
+
+    DB_PASSWORD=[strong password]
+    DB_ROOT_PASSWORD=[another strong password]
+
 If you have modified some of these parameters, don't forget to restart all containers:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### Access Watcher remotely within your server instance
-In case of **"Bad Request" Error** when accessing Watcher web interface, fill `ALLOWED_HOSTS` variable (in `.env` file) with your Watcher Server Instance **IP** / or your **FQDN**.
+The Watcher port (`WATCHER_PORT`, 9020 by default) only listens on the host's loopback interface. Remote users access Watcher **through Traefik**, in HTTPS on port 443:
 
-It is limited to a **single IP address** / **single FQDN**. 
+1. In `deployment/.env`, set `DOMAIN_CORP` to the FQDN users will type (e.g. `watcher.mycompany.com`), and make it resolve to your server.
+2. Put your TLS certificate and key in `deployment/certificates/` as `certfile.pem` and `keyfile.pem` (`make init` generates a self-signed pair by default).
+3. In the root `.env` file, fill `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`:
 
-Please use this syntax: 
+        # Traefik forwards requests to Django with the Host header "watcher": keep it in the list
+        ALLOWED_HOSTS=watcher,watcher.mycompany.com
+        # Single FQDN, without the https:// scheme
+        CSRF_TRUSTED_ORIGINS=watcher.mycompany.com
 
-    ALLOWED_HOSTS=X.X.X.X or ALLOWED_HOSTS=mywebsite.com
-    
+`ALLOWED_HOSTS` accepts several IP addresses / FQDNs separated by commas. A **"Bad Request" (400) error** when accessing Watcher means the requested host is missing from it.
+
+> **Note:** `make init` writes `DOMAIN_CORP` into `traefik/dynamic/tls.yaml` only once (it replaces the `` Host(`watcher`) `` placeholder). To change the domain later, edit the `Host(...)` rule of that file by hand.
+
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
  
 ### MISP Settings
 If you want to use **MISP export**, please fill the **IP** of your MISP instance and an **API key**.
@@ -138,8 +143,9 @@ In the `.env` file:
  
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
  
 ### LDAP Settings
 You can configure an LDAP authentication within Watcher:
@@ -155,8 +161,9 @@ In the `.env` file:
  
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### SSO / OpenID Connect Settings
 
@@ -199,8 +206,9 @@ The callback URL to register with your identity provider is:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### CyberWatch Settings
 
@@ -230,8 +238,9 @@ In the `.env` file:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### LLM Settings
 
@@ -279,8 +288,9 @@ In the `.env` file:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### Local Models and Load
 
@@ -295,7 +305,7 @@ Threats Watcher reads the title of every article with a small entity model (`dsl
 - The end line of the job says what it did: `titles` (looked at), `titles_analyzed` (given to the model), `titles_cached` (already known), and `ner_unavailable` when the model could not be loaded (the words of the run are then not counted).
 - The jobs that run every 15 or 30 minutes start on their own minute (3, 6, 9, 11, 2...) instead of all on the same second, and the model uses at most `NER_TORCH_THREADS` cores: the web interface stays responsive while a run is under way.
 - To build a smaller image that downloads the models at their first use: `docker build --build-arg PRELOAD_HF_MODELS=false .`
-- **Another model for the local AI**: set `LOCAL_LLM_HF_REPO=<user>/<repository>:<quantisation>` in the `.env` that Compose reads (`deployment/.env` with `make`), then `docker compose up -d llm`. It takes any GGUF model of [Hugging Face](https://huggingface.co/models?pipeline_tag=text-generation&library=gguf&sort=trending); check that the quantisation exists in the **Files** tab of the repository. Qwen2.5-0.5B is used when it is not set. A bigger model needs more memory than the 2 GB of the container: set `LOCAL_LLM_MEMORY=4g` for 1.5 billion parameters. On Kubernetes: `llm.model` and `llm.resources`.
+- **Another model for the local AI**: set `LOCAL_LLM_HF_REPO=<user>/<repository>:<quantisation>` in `deployment/.env`, then `docker compose up -d llm` from the `deployment/` directory. It takes any GGUF model of [Hugging Face](https://huggingface.co/models?pipeline_tag=text-generation&library=gguf&sort=trending); check that the quantisation exists in the **Files** tab of the repository. Qwen2.5-0.5B is used when it is not set. A bigger model needs more memory than the 2 GB of the container: set `LOCAL_LLM_MEMORY=4g` for 1.5 billion parameters. On Kubernetes: `llm.model` and `llm.resources`.
 
 ### Configurable Help Button
 
@@ -323,6 +333,7 @@ Some tables only grow if nothing removes the oldest rows. A nightly job of each 
 
 To see what a purge would remove before it runs (for example before updating an instance that has never been cleaned), run the command with `--dry-run`; without it, the command does what the night job does:
 
+    # from the deployment/ directory
     docker compose exec watcher python manage.py purge_cyber_watch --dry-run
     docker compose exec watcher python manage.py purge_history --dry-run
 
@@ -356,25 +367,23 @@ See [deployment/README.md](https://github.com/thalesgroup-cert/Watcher/blob/mast
 ## Troubleshooting
 ### Remove the database
 
-You may want to **reset** your database entirely, in case of troubleshooting or other. To do this, you need to remove the database stored in your host system and restart the instance:
+You may want to **reset** your database entirely, in case of troubleshooting or other. **This deletes all your data**: run `make backup` first if you may need it. The database is stored in the `db_watcher/` directory at the repository root:
 
-    docker compose down
-    docker volume rm watcher-project_db_data
-    docker volume rm watcher-project_db_log
+    # from the deployment/ directory
+    make down
+    sudo rm -rf ../db_watcher
+    make up
 
-Now, you can rebuild the image and the parameters will be taken into account:
-
-    docker compose up
-
-Don't forget to [migrate](#migrate).
+The database is created again with the credentials of `deployment/.env`. Don't forget to [migrate](#migrate), [create an admin user](#create-admin-user) and [populate the database](#populate-your-database).
 
 ### Useful commands
 
-Use `docker compose up -d` if you want to run it in background.
+From the `deployment/` directory:
 
-Run interactive shell session on the Watcher container:
-
-    docker compose run watcher bash
+    docker compose ps                       # state of the containers
+    docker compose logs -f watcher          # follow the logs of Watcher
+    docker compose exec watcher bash        # interactive shell in the running Watcher container
+    docker compose exec watcher python manage.py shell
 
 # Use Watcher
 
@@ -448,8 +457,9 @@ Follow these steps to get the required information:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### Configure your TheHive notifications
 
@@ -480,8 +490,9 @@ Follow these steps to get the required information:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### Configure your Slack notifications
 
@@ -505,8 +516,9 @@ Follow these steps to get the required information:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ### Configure your Citadel notifications
 
@@ -527,8 +539,9 @@ Follow these steps to get the required information:
 
 Now, you can restart your instance and the parameters will be taken into account:
 
-    docker compose down
-    docker compose up
+    # from the deployment/ directory
+    make down
+    make up
 
 ## Add your RSS source to Threats Detection
 
@@ -611,7 +624,7 @@ Expiring domains and certificates are counted at the top of `/#/legitimate_domai
 
 A legitimate domain that the registry says does not exist is not yours (any more). After two answers in a row it goes to **Pending actions** ("Domain lost"): approving moves it to Website Monitoring, rejecting keeps it and it is not asked again. A name with a part before its registrable domain (`en.wordpress.com`) is never called lost.
 
-After updating from 3.x, list the domains found before this release, then queue them with `--apply`:
+After updating from 3.x, list the domains found before this release, then queue them with `--apply` (from the `deployment/` directory):
 
     docker compose exec watcher python manage.py queue_lost_domains
 
@@ -1440,7 +1453,7 @@ The Compose files changed (new `screenshotter` and `llm` services) and `.env` is
 4. `git pull`: downloads the new version of Watcher, with the new [docker-compose.yml](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/docker-compose.yml).
 5. `cp ../.env.backup ../.env`: puts your settings back.
 6. `diff ../.env.example ../.env`: shows the settings that differ: add by hand the ones your `.env` misses (none is required, each has a default).
-7. `diff .env.example .env`: same for the deployment settings of `deployment/.env`.
+7. `diff .env.example .env`: same for the deployment settings of `deployment/.env`. If it still defines `DJANGO_SECRET_KEY` or `DATA_LEAK_SEARX_URL`, move the secret key to the root `.env` and delete both lines: `deployment/.env` would override the root `.env`.
 8. `make down`: stops Watcher.
 9. `make pull`: downloads the new images: Watcher, the screenshot service and the local AI.
 10. `make migrate`: updates the database to the new version.
@@ -1450,16 +1463,56 @@ The Compose files changed (new `screenshotter` and `llm` services) and `.env` is
 
 The local AI container downloads a model of about 500 MB at its first start (a few minutes). Until then the summaries use a template and are written again afterwards. Nothing downloads? Set `HTTPS_PROXY` in `deployment/.env`, then `make up`. Stalled? `docker compose restart llm` resumes it.
 
-No `make`? Use `docker compose down`, `docker compose pull`, `docker compose run --rm watcher python manage.py migrate`, `docker compose run --rm watcher python manage.py populate_db` and `docker compose up -d`, with the [docker-compose.yml](https://github.com/thalesgroup-cert/Watcher/blob/master/docker-compose.yml) of the repository. No `git`? Download the new [docker-compose.yml](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/docker-compose.yml) and replace yours.
+No `make`? From the `deployment/` directory, use `docker compose down`, `docker compose pull`, `docker compose run --rm watcher python manage.py migrate`, `docker compose run --rm watcher python manage.py populate_db` and `docker compose up -d`.
+
+Your instance still runs with the `docker-compose.yml` file at the repository root? It has been removed: follow [Migrating from the root docker-compose.yml](#migrating-from-the-root-docker-composeyml-breaking-change) first.
 
 ## Migrate & Populate the database (mandatory)
 
 Updates the state of the database in accordance with all current models and migrations. Populate your database with hundred of banned words and RSS sources related to Cyber Security.
 
-    docker compose down
-    docker compose run watcher bash
-    python manage.py migrate
-    python manage.py populate_db
+    # from the deployment/ directory
+    make migrate
+    make populate-db
+
+## Migrating from the root docker-compose.yml (breaking change)
+
+Older versions could be started with a `docker-compose.yml` file at the repository root (port 9002, fixed `10.10.10.x` addresses). That file has been removed: Watcher is deployed **only** from `deployment/`. The two setups do not store the database at the same place (a Docker volume for the root file, the `db_watcher/` directory for `deployment/`), so the data is moved with a dump. Follow these steps **in this order**, from the repository root, **before** `git pull`:
+
+1. **Dump the database** with the old setup, still running:
+
+        docker compose exec -T db_watcher sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --no-tablespaces --single-transaction "$MYSQL_DATABASE"' > watcher-db.sql
+
+    Check that `watcher-db.sql` is not empty (`ls -lh watcher-db.sql`).
+
+2. **Stop the old stack**, and keep a copy of your settings:
+
+        docker compose down
+        cp .env .env.backup
+
+3. **Update the code**: `git pull` (the root `docker-compose.yml` disappears).
+
+4. **Split your settings** between the two files:
+
+        cd deployment
+        make init     # creates deployment/.env from deployment/.env.example
+
+    - Copy into `deployment/.env` the values of `TZ`, `DB_USER`, `DB_PASSWORD`, `DB_ROOT_PASSWORD`, `HTTP_PROXY` and `HTTPS_PROXY` of your root `.env` (keeping the same database credentials is the simplest: Watcher connects with them).
+    - Then **remove** these variables from the root `.env`, as well as `DB_HOST`, `DB_NAME`, `CA_PATH`, `SEARX_HOSTNAME`, `SEARX_COMMAND`, `CERTSTREAM_VERSION` and `NO_PROXY` (the `10.10.10.x` addresses are no longer used). This command lists the variables still defined in both files, and must print nothing:
+
+            comm -12 <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*' ../.env | sort -u) <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*' .env | sort -u)
+
+5. **Start the new stack and restore the data** into its empty database:
+
+        make up
+        docker compose exec -T db_watcher sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' < ../watcher-db.sql
+        make migrate
+
+6. **Check** Watcher on http://localhost:9020 (it was on port 9002). For remote access, see [Access Watcher remotely](#access-watcher-remotely-within-your-server-instance): Traefik needs `watcher` in `ALLOWED_HOSTS`.
+
+7. Once everything works, delete the old database volume (`docker volume ls`, then `docker volume rm <project>_db_data <project>_db_log`, where `<project>` is the name of the directory of your Watcher copy) and `watcher-db.sql`.
+
+The local AI downloads its model again in its new volume at its first start (about 500 MB).
 
 ## Managing Breaking Changes (optional)
 

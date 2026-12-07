@@ -9,26 +9,41 @@ This folder contains the Docker Compose deployment for Watcher.
 
 ## Configuration
 
-All deployment configuration is centralized in:
+Watcher is configured by two env files, each created from a committed
+`.env.example` template and never committed itself:
 
-- `.env.example` (template, committed)
-- `.env` (real values, local only)
+| File | Contains |
+|---|---|
+| `deployment/.env` (from `deployment/.env.example`) | Everything Docker Compose needs: image versions, ports, `DOMAIN_CORP`, network, `TZ`, `DB_*`, `SEARX_*`, `CA_PATH`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` |
+| `${WATCHER_PATH}/.env` (from `../.env.example`) | Django application settings: `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `ALLOWED_HOSTS`, connectors, LDAP/OIDC, `DATA_LEAK_SEARX_URL`... |
 
-Initialize your local configuration once:
+Initialize them once:
 
 ```bash
-cp .env.example .env
+cp ../.env.example ../.env
+make init      # creates deployment/.env from .env.example if missing
 ```
 
-Important secrets are managed directly in `deployment/.env`:
+The `watcher` container loads both files, `deployment/.env` **last**: a
+variable defined in both is silently overridden by `deployment/.env`.
+**Define each variable in one file only.**
 
-- `DJANGO_SECRET_KEY`
-- `DB_NAME`
-- `DB_USER`
-- `DB_PASSWORD`
-- `DB_ROOT_PASSWORD`
+Important secrets:
 
-The Watcher service also reads `${WATCHER_PATH}/.env` for application-specific variables.
+- `DJANGO_SECRET_KEY`: root `.env`.
+- `DB_USER`, `DB_PASSWORD`, `DB_ROOT_PASSWORD`: `deployment/.env`, set them
+  **before the first start** (they are only applied when the database is
+  created).
+
+Upgrading from an older `deployment/.env`? It may still define
+`DJANGO_SECRET_KEY` and an empty `DATA_LEAK_SEARX_URL`. Move your secret key to
+the root `.env`, then delete both lines from `deployment/.env`. This command
+lists the variables defined in both files, and must print nothing:
+
+```bash
+comm -12 <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*' ../.env | sort -u) \
+         <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*' .env | sort -u)
+```
 
 ## Initialization
 
@@ -71,7 +86,7 @@ The Compose files changed (new `screenshotter` and `llm` services) and `.env` is
 4. `git pull`: downloads the new version of Watcher, with the new [docker-compose.yml](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/docker-compose.yml).
 5. `cp ../.env.backup ../.env`: puts your settings back.
 6. `diff ../.env.example ../.env`: shows the settings that differ: add by hand the ones your `.env` misses (none is required, each has a default).
-7. `diff .env.example .env`: same for the deployment settings of `deployment/.env`.
+7. `diff .env.example .env`: same for the deployment settings of `deployment/.env`. If it still defines `DJANGO_SECRET_KEY` or `DATA_LEAK_SEARX_URL`, move the secret key to the root `.env` and delete both lines (see [Configuration](#configuration)).
 8. `make down`: stops Watcher.
 9. `make pull`: downloads the new images: Watcher, the screenshot service and the local AI.
 10. `make migrate`: updates the database to the new version.
@@ -81,7 +96,9 @@ The Compose files changed (new `screenshotter` and `llm` services) and `.env` is
 
 The local AI container downloads a model of about 500 MB at its first start (a few minutes). Until then the summaries use a template and are written again afterwards. Nothing downloads? Set `HTTPS_PROXY` in `deployment/.env`, then `make up`. Stalled? `docker compose restart llm` resumes it.
 
-No `make`? Use `docker compose down`, `docker compose pull`, `docker compose run --rm watcher python manage.py migrate`, `docker compose run --rm watcher python manage.py populate_db` and `docker compose up -d`, with the [docker-compose.yml](https://github.com/thalesgroup-cert/Watcher/blob/master/docker-compose.yml) of the repository. No `git`? Download the new [docker-compose.yml](https://github.com/thalesgroup-cert/Watcher/blob/master/deployment/docker-compose.yml) and replace yours.
+No `make`? Use `docker compose down`, `docker compose pull`, `docker compose run --rm watcher python manage.py migrate`, `docker compose run --rm watcher python manage.py populate_db` and `docker compose up -d`, from this folder.
+
+Your instance still runs with the `docker-compose.yml` file at the repository root? It has been removed, and it stored the database elsewhere (a Docker volume): follow [Migrating from the root docker-compose.yml](https://thalesgroup-cert.github.io/Watcher/guide/update-watcher/migrating-from-the-root-docker-composeyml-breaking-change/) **before** `git pull`.
 
 `make deploy` pulls, builds, stops, migrates and starts in one go, once your files and `.env` are in place.
 
@@ -139,9 +156,8 @@ start.
 
 ### Proxy settings and the CertStream / SearxNG services
 
-- Set `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in `deployment/.env`. That file is
-  loaded **last**, so it wins over `${WATCHER_PATH}/.env` on every key they share, and it
-  is the one the compose file reads for `${NO_PROXY}`.
+- Set `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` in `deployment/.env` only: the
+  compose files read them from there, and pass them to the containers.
 - The `watcher` container always bypasses the proxy for `searxng`, `db_watcher`,
   `certstream`, `screenshotter` and `llm`: there is no need to list them in `NO_PROXY`.
 - The `llm` container (local AI) downloads its model from Hugging Face at its first start:
@@ -157,5 +173,5 @@ the original bug report and root cause.
 ## Security notes
 
 - Never commit `.env`.
-- Rotate `DJANGO_SECRET_KEY` and DB credentials for production.
+- Rotate `DJANGO_SECRET_KEY` (root `.env`) and the DB credentials (`deployment/.env`) for production.
 - Prefer secret managers/CI variables for production deployments.

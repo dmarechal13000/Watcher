@@ -54,14 +54,15 @@ python manage.py createsuperuser
 
 | Service | Role |
 |---|---|
-| `watcher` | Django app (served by Gunicorn on 9002, one worker with 16 threads because the in-process scheduler must run once; image `ghcr.io/thalesgroup-cert/watcher`) — runs the web UI/API *and* the in-process APScheduler jobs (see below); fixed IP `10.10.10.6` |
-| `db_watcher` | MySQL 8.0 (`mysql_native_password` auth plugin required) — fixed IP `10.10.10.5` |
-| `searxng` | Privacy-respecting metasearch engine, used by `data_leak` for paste/code-leak searches — fixed IP `10.10.10.3` |
+| `watcher` | Django app (served by Gunicorn on 9002, one worker with 16 threads because the in-process scheduler must run once; image `ghcr.io/thalesgroup-cert/watcher`) — runs the web UI/API *and* the in-process APScheduler jobs (see below); published on `127.0.0.1:${WATCHER_PORT}` (9020) only |
+| `db_watcher` | MySQL 8.0 (`mysql_native_password` auth plugin required), data bind-mounted in `db_watcher/` at the repo root |
+| `searxng` | Privacy-respecting metasearch engine, used by `data_leak` for paste/code-leak searches |
 | `screenshotter` | Headless Chromium (Playwright) behind a tiny HTTP server (`screenshotter/`, image `ghcr.io/thalesgroup-cert/watcher-screenshotter`, published by the three Docker workflows), used by `site_monitoring` for the screenshots of the monitored pages. It runs the code of the pages it visits, so it has **its own network shared with `watcher` only** (no database, no other service), a read-only filesystem, no capability, limited memory, and refuses anything that is not a public http(s) address (`screenshotter/guard.py`, and `screenshotter/egress.py`, the proxy the browser leaves through, which checks each connection when it opens it: DNS rebinding, WebSockets). `SCREENSHOT_SERVICE_URL=""` on `watcher` switches the screenshots off; `SCREENSHOT_PROXY` makes the browser leave through a proxy. Part of the root `docker-compose.yml`, of `deployment/` and of the Helm chart (off by default there); built from `screenshotter/`, no published image yet |
-| `certstream` | `0rickyy0/certstream-server-go` — Certificate Transparency stream consumed by `dns_finder` for real-time suspicious-domain detection — fixed IP `10.10.10.7` |
+| `certstream` | `0rickyy0/certstream-server-go` — Certificate Transparency stream consumed by `dns_finder` for real-time suspicious-domain detection |
+| `llm` | Local AI: `ghcr.io/ggml-org/llama.cpp:server`, downloads its GGUF model (`LOCAL_LLM_HF_REPO`, Qwen2.5-0.5B by default, about 500 MB) into the `llm_models` volume at its first start |
 | `traefik` (optional, `compose_reverse_proxy.yaml`) | TLS-terminating reverse proxy for the corporate domain |
 
-All services share one Docker network (`10.10.10.0/24` in the simple root `docker-compose.yml`, or `${NETWORK_SUBNET}` in the modular `deployment/` compose set) with static IPs — the app talks to `searxng`/`db_watcher`/`certstream` by fixed address, not just service name, so don't renumber them without updating `no_proxy`/`NO_PROXY` too.
+All services share the external Docker network `${NETWORK_NAME}` (`watcher_net`, `${NETWORK_SUBNET}`, created by `scripts/check-network.sh`) and reach each other **by service name** (`db_watcher`, `searxng`, `certstream`, `screenshotter`, `llm`, `watcher`), which `compose_apps.yaml` already adds to `no_proxy`; `screenshotter` is only on the separate `screenshots` network, with `watcher`. The former root `docker-compose.yml` (fixed `10.10.10.x` IPs, port 9002, database in a named volume) has been removed: `deployment/` is the only Compose setup; `Watcher/README.md` ("Migrating from the root docker-compose.yml") moves an old instance's data with a `mysqldump`.
 
 ### Detection → notification flow
 
@@ -130,13 +131,14 @@ Every page follows the same conventions: a `PageHeader` with tabs, a server-sort
 
 | File | Purpose |
 |---|---|
-| `deployment/.env` (from `.env.example`) | Everything: ports, image versions, network subnet/IPs, DB credentials, `DJANGO_SECRET_KEY`, SearxNG hostname, proxy settings. Watcher has **no `settings.json`** — all runtime config is environment variables consumed directly in `watcher/settings.py` |
+| `deployment/.env` (from `deployment/.env.example`) | Everything Compose also needs: ports, image versions, network, `TZ`, `DB_*`, `SEARX_*`, `CA_PATH` (host certs dir), proxy settings, `LOCAL_LLM_*` |
+| `.env` (repo root, from `.env.example`) | Django-only settings: `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `ALLOWED_HOSTS`, connectors, LDAP/OIDC, `DATA_LEAK_SEARX_URL`... Watcher has **no `settings.json`** — all runtime config is environment variables consumed directly in `watcher/settings.py` |
 | `certstream-config.yaml` | Config for the bundled certstream-server-go instance |
 | `Searx/searx/` | SearxNG instance config, mounted read-write into the `searxng` container |
 | `deployment/Makefile` | All operational tasks (see Commands above) |
 | `deployment/scripts/` | `init.sh`, `deploy.sh`, `migrate.sh`, `populate-db.sh`, `create-superuser.sh`, `backup-db.sh`, `check-network.sh`, `replace-tls.sh` |
 
-The root `.env` is **not versioned** (it is gitignored): copy `.env.example` to `.env` and fill it in locally. `.env.example` lists every variable the code and the compose files read, with empty or dummy values; keep it in sync when a variable is added.
+The root `.env` is **not versioned** (it is gitignored): copy `.env.example` to `.env` and fill it in locally. `.env.example` lists every Django variable the code reads, with empty or dummy values; keep it in sync when a variable is added, and put Compose-only variables in `deployment/.env.example` instead (never in both).
 
 ## Full Local Dev Deployment — `/deploy-full-e2e`
 
@@ -144,14 +146,14 @@ Trigger phrase for this section: "deploy full e2e", "stand up the full stack", "
 
 Assumes: Docker + Compose v2 (this machine: client 29.7.2 / compose plugin 5.5.1), commands run from `deployment/` unless noted. **On Windows/Git Bash, `make` is typically absent** — run the underlying commands shown under each step directly instead of via `make <target>`.
 
-### 1. Two separate `.env` files — they overlap, and one silently wins
+### 1. Two separate `.env` files — one owner per variable
 
 Watcher reads config from **two different `.env` files at once**. `compose_apps.yaml`'s `watcher` service loads `env_file: [${WATCHER_PATH}/.env, ./.env]` — both merged into the container's environment, with the *second* file's values overriding the first on any shared key:
 
-- **`Watcher/.env`** (repo root, sibling to this file) — the actual Django-level config read in `watcher/settings.py` and each app's `core.py`: `DJANGO_SECRET_KEY`, `DB_*`, LDAP/OIDC, SMTP, Slack/Citadel/TheHive/MISP keys, CyberWatch feed URLs, etc. Its template is `.env.example` at the repo root.
-- **`deployment/.env`** (from `deployment/.env.example`) — the Compose-level config: ports, image versions, network subnet/IPs, container names — but **also** `DB_USER`/`DB_PASSWORD`/`DB_ROOT_PASSWORD`/`DJANGO_SECRET_KEY`/`TZ`/`SEARX_HOSTNAME`/`SEARX_COMMAND`/`DATA_LEAK_SEARX_URL`/`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` — the exact same variable names as the root `.env`.
+- **`Watcher/.env`** (repo root, sibling to this file) — the actual Django-level config read in `watcher/settings.py` and each app's `core.py`: `DJANGO_SECRET_KEY`, LDAP/OIDC, SMTP, Slack/Citadel/TheHive/MISP keys, CyberWatch feed URLs, etc. Its template is `.env.example` at the repo root.
+- **`deployment/.env`** (from `deployment/.env.example`) — everything Compose also needs: ports, image versions, network, container names, `TZ`, `DB_*`, `SEARX_HOSTNAME`, `SEARX_COMMAND`, `CA_PATH` (host certs dir; `compose_apps.yaml` gives the container the CA bundle path instead), `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`. Never a Django setting.
 
-Because `deployment/.env` loads *last*, it silently wins on all 11 overlapping keys. Set a real `DJANGO_SECRET_KEY` or DB password only in the root `.env` and the container still runs with `deployment/.env`'s (placeholder) value — no error, no warning. Keep those keys in sync by hand across both files.
+Because `deployment/.env` loads *last*, it silently wins on any key defined in both — no error, no warning. An older `deployment/.env` may still contain `DJANGO_SECRET_KEY` and an empty `DATA_LEAK_SEARX_URL` (which used to switch Data Leak off; an empty value now falls back to `http://searxng:8080/`): move the key to the root `.env` and remove both. Check for overlaps with `comm -12 <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*' ../.env | sort -u) <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*' .env | sort -u)`.
 
 ### 2. `init.sh` (`make init`)
 
