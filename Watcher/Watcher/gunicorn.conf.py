@@ -46,7 +46,7 @@ logconfig_dict = {
     'root': {'level': 'WARNING', 'handlers': ['console']},
 }
 
-# Development only (docker-compose.override.yml): restart the worker when a file changes
+# Development only (make dev, deployment/compose.dev.yaml): restart the worker when a file changes
 reload = os.environ.get('GUNICORN_RELOAD', '') == '1'
 
 

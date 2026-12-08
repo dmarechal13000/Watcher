@@ -13,18 +13,21 @@ Watcher is an AI-powered cybersecurity threat detection and monitoring platform 
 ```bash
 make init            # First-time setup: certs, network, config dirs
 make up               # Start all services (netcheck + TLS refresh, then docker compose up -d)
+make dev              # Development: + compose.dev.yaml — watcher built from the local sources and synced by `up --watch` (Gunicorn reload), `frontend` container running `npm run dev`; Ctrl+C then make down
 make down             # Stop services (--remove-orphans)
 make build            # Build Docker images
 make pull             # Pull Docker images
 make deploy           # netcheck + TLS refresh, then ./scripts/deploy.sh
 make migrate          # Run Django DB migrations (./scripts/migrate.sh)
+make test             # Django tests in the running watcher container (./scripts/test.sh; one app: make test APP=dns_finder); grants the MySQL user the test_ database
+make docs             # Build the Zensical site in a python:3.12-slim container (./scripts/docs.sh) -> Watcher/docs/site; make docs-serve on :8000
 make populate-db      # Seed sample data (./scripts/populate-db.sh)
 make superuser        # Create Django admin user (./scripts/create-superuser.sh)
 make create-certs     # Generate TLS certificates
 make backup           # Backup the database (./scripts/backup-db.sh)
 ```
 
-### Frontend (from repo root, builds into `Watcher/Watcher/frontend/static/frontend/`)
+### Frontend (from `Watcher/`, or inside the `frontend` container of `make dev`; builds into `Watcher/Watcher/frontend/static/frontend/`)
 
 ```bash
 npm run dev           # vite build --mode development --watch, served by Django via whitenoise
@@ -39,7 +42,7 @@ There is no separate frontend dev server — Vite builds one IIFE bundle (`main.
 
 Behaviour checks are the Cypress specs in `Watcher/cypress/e2e/*.cy.js` (fully mocked).
 
-### Backend (from `Watcher/Watcher/`)
+### Backend (from `Watcher/Watcher/`; with Docker, `make test` from `deployment/`)
 
 ```bash
 python manage.py migrate
@@ -85,7 +88,7 @@ Representative jobs (see each app's `core.py` for the authoritative list):
 
 ### Web server and logs
 
-The image serves Watcher with **Gunicorn** (`gunicorn.conf.py`, started as `gunicorn watcher.wsgi:application`). It runs **one worker with 16 threads, on purpose**: the APScheduler jobs start inside the web process, so a second worker would run every job (and send every notification) twice; do not raise `workers` and do not use `--preload` (a fork drops the scheduler threads). `docker-compose.override.yml` sets `GUNICORN_RELOAD=1` so that `docker compose watch` still reloads the code; `python manage.py runserver` remains fine for a run outside Docker.
+The image serves Watcher with **Gunicorn** (`gunicorn.conf.py`, started as `gunicorn watcher.wsgi:application`). It runs **one worker with 16 threads, on purpose**: the APScheduler jobs start inside the web process, so a second worker would run every job (and send every notification) twice; do not raise `workers` and do not use `--preload` (a fork drops the scheduler threads). `make dev` (`deployment/compose.dev.yaml`) sets `GUNICORN_RELOAD=1` and `WHITENOISE_AUTOREFRESH=1` so that `docker compose watch` reloads the code and serves a rebuilt bundle; `python manage.py runserver` remains fine for a run outside Docker.
 
 Three kinds of log, kept apart:
 - **Application log** — the `watcher.*` loggers (what Watcher detects, schedules and sends): console and `logs/<module>.log`. Each scheduled job ends with one `CRON TASK done: <job> - <counts> (<s>s)` line, and each notification with one `Notification <module> #<id> (<subject>): slack=ok, citadel=failed (…), thehive=ok, email=no recipients` line (WARNING when a channel failed). What happens to each domain or keyword is DEBUG.
@@ -99,13 +102,13 @@ Three kinds of log, kept apart:
 | `watcher` | Project settings, root `urls.py`, WSGI entrypoint |
 | `accounts` | Auth: local, LDAP (`django-auth-ldap`), OIDC/SSO (`mozilla-django-oidc`, PKCE, Knox token issuance) |
 | `common` | Cross-cutting: legitimate domain registry, MISP export (`misp.py`), mail templates, RDAP/SSL/UDRP scheduled checks, connector health checks |
-| `connectors` | Connector framework: registry/dispatch (`core.py`), encrypted credential storage, per-connector health checks; `contrib/` holds one module per integration — `thehive`, `misp`, `slack`, `citadel`, `smtp`, `searxng`, `certstream`, `ldap`, `oidc`, `mysql`, `cyberwatch_cve`, `cisa_kev`, `first_epss`, `ransomlook`, `ransomware_live`, `wipo_udrp`, and the AI connectors `openai`, `anthropic`, `gemini`, `ollama`, `generic_llm_provider` (shared health check in `contrib/common_llm.py`; one of them can be the default AI, `ConnectorOverride.is_default_llm`) |
+| `connectors` | Connector framework: registry/dispatch (`core.py`), encrypted credential storage, per-connector health checks; `contrib/` holds one module per integration — `thehive`, `misp`, `slack`, `citadel`, `smtp`, `searxng`, `certstream`, `ldap`, `oidc`, `mysql`, `cyberwatch_cve`, `cisa_kev`, `first_epss`, `ransomlook`, `ransomware_live`, `wipo_udrp`, and the AI connectors `openai`, `anthropic`, `gemini`, `ollama`, `generic_llm_provider` (shared health check in `contrib/common_llm.py`; one of them can be the default AI, `ConnectorOverride.is_default_llm`, and the others a ranked fallback, `ConnectorOverride.llm_fallback_order`) |
 | `cyber_watch` | CVE (cve.circl.lu, flagged when exploited in the wild by the CISA catalogue and scored by FIRST EPSS) and ransomware (ransomware.live, ransomlook.io) intelligence fetch/correlation, keyword-based Watch Rules |
 | `data_leak` | Leak detection across Pastebin, StackOverflow, GitHub/GitLab/Bitbucket, APKMirror, npm, etc., via SearxNG |
 | `dns_finder` | Suspicious/typosquatted domain detection: dnstwist permutations + certstream-driven Certificate Transparency monitoring; `certstream_client.py` is the websocket consumer for the internal `certstream` service |
 | `site_monitoring` | Malicious-domain surveillance (IP/MX/content-hash via TLSH, RDAP expiry) and UDRP case tracking (`udrp.py`); precise web pages (`MonitoredPage`/`PageVersion`, `check_monitored_pages` in `core.py`): extracted text, noise filtered, versions kept, diff, notified above a per-page threshold, and a screenshot kept with each version (`PageScreenshot`) |
 | `threats_watcher` | RSS-fed threat news (CERT-FR, CERT-EU, US-CERT, ACSC, …), AI summarization/NER pipeline (`model_manager.py`, `summary_manager.py`) for weekly digests and breaking-news alerts; monitored keywords, each a single word or a rule of several words (AND / one of / exceptions, `match_rule` in `core.py`) matched against the collected articles |
-| `llm_gateway` | The AI gateway: `LLMRouter` (`router.py`) calls the configured AI connectors through LiteLLM (default one first, the others as fallback) for the summaries |
+| `llm_gateway` | The AI gateway: `LLMRouter` (`router.py`) calls the configured AI connectors through LiteLLM for the summaries: the default one first, then the ones ranked in the "AI fallback order" of the Connectors page (an AI joins it once its test succeeds and leaves it when it is paused, changed or fails a test; `FALLBACK_LLM_PROVIDER` only while none is ranked), then the local AI |
 | `timeline` | Cross-module audit/activity timeline (`middleware.py` + `signals.py` capture events from the other apps) |
 | `frontend` | Serves the built React/Vite bundle (`frontend/static/frontend/`) and its Django template/view |
 
@@ -136,7 +139,7 @@ Every page follows the same conventions: a `PageHeader` with tabs, a server-sort
 | `certstream-config.yaml` | Config for the bundled certstream-server-go instance |
 | `Searx/searx/` | SearxNG instance config, mounted read-write into the `searxng` container |
 | `deployment/Makefile` | All operational tasks (see Commands above) |
-| `deployment/scripts/` | `init.sh`, `deploy.sh`, `migrate.sh`, `populate-db.sh`, `create-superuser.sh`, `backup-db.sh`, `check-network.sh`, `replace-tls.sh` |
+| `deployment/scripts/` | `init.sh`, `deploy.sh`, `migrate.sh`, `test.sh`, `docs.sh`, `populate-db.sh`, `create-superuser.sh`, `backup-db.sh`, `check-network.sh`, `replace-tls.sh` |
 
 The root `.env` is **not versioned** (it is gitignored): copy `.env.example` to `.env` and fill it in locally. `.env.example` lists every Django variable the code reads, with empty or dummy values; keep it in sync when a variable is added, and put Compose-only variables in `deployment/.env.example` instead (never in both).
 

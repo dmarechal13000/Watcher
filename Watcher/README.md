@@ -252,7 +252,7 @@ To use another endpoint (an internal LLM platform, for instance), fill the **Gen
 
 Leave the base URL of OpenAI, Anthropic and Gemini empty to use the official API URL known by LiteLLM. Set it only to go through a proxy or a custom endpoint.
 
-> **Important:** Configuring a provider is not enough. Once its connector is set up, select it as **Default AI** on the [Connectors](#ai-connectors--default-ai) page. As long as no Default AI is selected, every summary is written by the local AI (the `llm` container).
+> **Important:** Once a provider is set up, test it and select it as **Default AI** on the [Connectors](#ai-connectors--default-ai) page. As long as no AI is configured and tested, every summary is written by the local AI (the `llm` container).
 
 The TLS certificates of the LLM endpoints are verified by default: the API keys go to them. Set `LITELLM_VERIFY_SSL=False` only for an endpoint with a self-signed certificate, or point `CA_PATH` to the certificate of its authority.
 
@@ -984,12 +984,19 @@ Below, you will find our 6 modules with their API functions:
 
 <summary>Connectors</summary> <br>
 
-`^api/connectors/<connector_id>/set-default-ai/`
+`^api/connectors/<connector_id>/set-default-llm/`
 - **HTTP Method:** POST
 - **Pagination:** No
 - **Description:**
-  - **POST:** Sets (`{"is_default_llm": true}`) or unsets (`{"is_default_llm": false}`) the connector as the Default AI. Superusers only.
-- **Usage:** Used by the **Use as the default AI** switch of the Connectors page.
+  - **POST:** Sets (`{"is_default_llm": true}`) or unsets (`{"is_default_llm": false}`) the connector as the Default AI. The former Default AI takes rank 1 of the AI fallback order when it works. Superusers only.
+- **Usage:** Used by the **Use as the default AI** switch and by the arrows of the AI fallback order on the Connectors page.
+
+`^api/connectors/llm-fallback-order/`
+- **HTTP Method:** POST
+- **Pagination:** No
+- **Description:**
+  - **POST:** `{"order": ["anthropic", "gemini"]}` puts the AIs already ranked in a new order and returns every connector. An AI joins the order once its test succeeds and leaves it when it is paused, changed or fails a test: adding or removing one here is refused (400). Superusers only.
+- **Usage:** Used by the arrows of the AI fallback order on the Connectors page.
 
 </details> <br>
 
@@ -1251,7 +1258,7 @@ A dedicated `/connectors` page (**superusers**; everyone else only sees their ow
 - **Editing a value** from the dashboard (click **Edit** on a connector's card, which opens its **Configuration**) stores an override in the database, which takes effect immediately across the whole app - not just this page's own **Test** button. SMTP, Slack, Citadel, TheHive, MISP, CertStream, SearxNG, and the CyberWatch feeds all read their live configuration through this same override system, so changing a value here changes real app behaviour immediately, with no restart required.
 - **Once a field has been saved here - even cleared to empty - it stops following `.env`/`settings.py`, for good.** Clearing a field is a deliberate "leave this blank" action, not a way to fall back to the environment default. Each field shows a **"From .env"** or **"Manually set"** badge so you always know which state it's in, and a **reset button** appears on manually-set fields to drop the override and resume following `.env`/`settings.py` live.
 - **The base URL of the OpenAI, Anthropic and Gemini connectors** shows the official API URL known by LiteLLM, with a **"LiteLLM default"** badge, when neither the dashboard nor `.env` sets one. Resetting the field brings back the `.env` value, or this default URL.
-- **Sensitive fields** (passwords, tokens, API keys) are encrypted at rest with Fernet and shown masked by default. Click the eye icon to decrypt and reveal the stored value, or the crossed-out eye to hide it again.
+- **Sensitive fields** (passwords, tokens, API keys) are encrypted at rest with Fernet and shown masked by default. Click the eye icon to show the value: a value you have just typed is shown as typed, a stored one is decrypted. The crossed-out eye hides it again.
 - **Test** runs a real connectivity check (an SMTP handshake, an authenticated API call...) using the values currently saved for that connector, and reports success or failure directly on its card.
 - **Two independent statuses** are shown per connector: **Configured** / **Incomplete** / **Disabled** reflects whether the required fields are filled in, while **Healthy** / **Unhealthy** / **Not tested yet** reflects the outcome of the last connectivity test. A connector can be fully configured and still unhealthy if the external service itself is unreachable.
 - **A scheduled job tests every connector automatically every Monday at 06:00.** A Pending Action alert is only queued for connectors marked **Configured** that fail - a connector nobody has set up yet is still tested (to keep its health badge current) but doesn't raise noise. Repeated failures for the same connector don't create duplicate alerts - the existing pending one has to be resolved first. Manually clicking **Test** never creates an alert; only the scheduled run does.
@@ -1267,9 +1274,11 @@ A dedicated `/connectors` page (**superusers**; everyone else only sees their ow
 ### AI Connectors & Default AI
 
 - Each LLM connector (OpenAI, Anthropic, Gemini, Ollama, Generic LLM Provider) has a **Use as the default AI** switch. The selected connector shows a **Default** badge and is used by every AI feature of Watcher.
-- Only one connector can be the Default AI at a time: selecting a new one replaces the previous choice.
-- **A Default AI must be selected** for the summaries to use your provider. Without one, Watcher uses the **local AI** (the `llm` container).
-- If the Default AI fails (service unreachable, invalid key...), the fallback of `FALLBACK_LLM_PROVIDER` is tried, then the **Local AI** connector (the `llm` container, downloaded at the first start).
+- Only one connector can be the Default AI at a time: selecting a new one replaces the previous choice, which takes rank 1 of the AI fallback order when it works.
+- **Select a Default AI** to choose which provider writes the summaries. Without one, the AI at rank 1 of the fallback order is used (an AI joins the order once its test succeeds); with no AI configured and tested, Watcher uses the **local AI** (the `llm` container).
+- If the Default AI fails (service unreachable, invalid key, quota...), the AIs of the **AI fallback order** take over one after the other, then the **Local AI** connector (the `llm` container, downloaded at the first start).
+- The **AI fallback order** panel, at the top of the Artificial Intelligence section, shows that order. An AI joins it at the end once its **Test** succeeds, and leaves it when it is paused, when a test fails, or when its settings change (until a new test succeeds); the weekly automatic check never changes it. Move an AI up or down with the arrows: moving rank 1 up makes it the Default AI, and the former Default AI takes rank 1. The down arrow of the Default AI makes the same swap. Each fallback gets `LLM_FALLBACK_TIMEOUT` seconds (60 by default) before the next one is tried. The panel folds with its arrow; folded, it shows the whole chain on one line.
+- While no AI is ranked, the fallback of `FALLBACK_LLM_PROVIDER` is used instead, as before.
 - The **Overview** of an AI connector shows its **usage** over 7, 30 or 90 days (calls, tokens in and out, and an estimated cost from the LiteLLM price list), and the settings of the AI summaries: the typewriter effect and the waiting time between two regenerations.
 
 
@@ -1325,7 +1334,7 @@ All AI features go through a multi-LLM gateway built on [LiteLLM](https://github
 
 - **Supported providers**: OpenAI, Anthropic, Gemini, Ollama, and any other endpoint supported by LiteLLM (Generic LLM Provider)
 - **Default AI**: Choose the provider used by Watcher from the [Connectors](#ai-connectors--default-ai) page
-- **Automatic fallback**: If no Default AI is selected, the API is unreachable or no API key is configured, Watcher falls back to the local AI (the `llm` container). Without any AI, the breaking news and the weekly report use a template and a word has no summary, until the local AI is ready.
+- **Automatic fallback**: If the Default AI does not answer, the AIs of the fallback order take over, then the local AI (the `llm` container). Without any AI, the breaking news and the weekly report use a template and a word has no summary, until the local AI is ready.
 
 See [LLM Settings](#llm-settings) for the configuration. The model used is displayed under each summary, along with its generation date.
 
@@ -1567,6 +1576,50 @@ If you want to modify the project and Pull Request (PR) your work, you will need
 - Done! Your work will be reviewed by the team! 
 
 ## Setup Watcher environment
+Two ways to work on Watcher, pick one:
+
+- **[With Docker (`make dev`)](#with-docker-make-dev)**: nothing to install but Docker; the code and the frontend are reloaded at each change.
+- **[Without Docker (manual installation)](#without-docker-manual-installation)**: Python, Node.js and MySQL installed on your machine, Watcher started with `manage.py runserver`.
+
+### With Docker (make dev)
+Everything runs in Docker, like the production: you only need [Docker](https://docs.docker.com/install/) with Docker Compose v2, `git` and `make` (optional). Python, Node.js and MySQL are not installed on your machine.
+
+- **Get the code and configure it** (see [Install](#install) and [The two configuration files](#the-two-configuration-files)):
+
+  ```bash
+  git clone <your_forked_repository.git>
+  cd Watcher
+  cp .env.example .env
+  cd deployment
+  make init
+  ```
+- **Start Watcher in development mode:**
+
+  ```bash
+  make dev
+  ```
+  The `watcher` image is built from your local sources (the first build takes a few minutes), then the whole stack starts in the foreground, with the logs:
+
+    - **Python code**: each change under `Watcher/Watcher/` is copied into the `watcher` container and Gunicorn restarts (a few seconds). A change of `requirements.txt` or of the `Dockerfile` rebuilds the image.
+    - **Frontend**: the `frontend` container (Node.js 22) installs the npm dependencies, then runs `npm run dev`: Vite rebuilds the bundle at each change of `Watcher/Watcher/frontend/src`, and Watcher serves it at once. Reload the page of your browser.
+    - `DJANGO_DEBUG` is `True`.
+
+- **On first run**, in another terminal, from `deployment/`: [migrate](#migrate), [create an admin user](#create-admin-user) and [populate the database](#populate-your-database):
+
+  ```bash
+  make migrate
+  make superuser
+  make populate-db
+  ```
+- **Open** http://localhost:9020.
+- **Stop** with `Ctrl+C`, then `make down`.
+
+Run a Django command in the running container, from `deployment/`:
+
+    docker compose exec watcher python manage.py makemigrations
+    docker compose exec watcher python manage.py shell
+
+### Without Docker (manual installation)
 Use a Linux server, we recommend the use of a Virtual Machine (Ubuntu 20.04 and Ubuntu 21.10 LTS in our case).
 
 Then, follow the steps below:
@@ -1676,6 +1729,13 @@ In `settings.py` change `HOST` variable to `localhost`:
   ```
 
 - <span style="color:red">**[IMPORTANT]** When **commit** put `HOST` variable back to `db_watcher`</span>
+
+  Instead of editing `settings.py`, you can also export the settings before running Watcher (`settings.py` reads the environment variables; the `.env` files are only read by Docker Compose):
+
+  ```bash
+  export DB_HOST=localhost DB_PASSWORD='Ee5kZm4fWWAmE9hs!'
+  ```
+
  ```bash
     cd ..
   ```
@@ -1695,10 +1755,10 @@ If you are working on a test environment and willing to have email alerts, here 
 - Grab the docker-compose file: [here](https://github.com/rnwood/smtp4dev/blob/master/docker-compose.yml).
 - Run the command: `docker compose up`
 - The mails will be available here by default: `localhost:5000`
-- Modify the mail settings in the environment variables: `vi /.env`
-    - `SMTP_SERVER=localhost`
+- Modify the mail settings, in the root `.env` file with Docker, or as environment variables without Docker:
+    - `SMTP_SERVER=<address of the machine running smtp4dev>` (reachable from the `watcher` container: not `localhost`, which is the container itself)
     - `EMAIL_FROM=from@from.com`
-- Launch Watcher: `python Watcher/Watcher/manage.py runserver` 
+- Launch Watcher: `make dev` (from `deployment/`), or `python Watcher/Watcher/manage.py runserver` without Docker (then `SMTP_SERVER=localhost` works)
 
 ## Unit Testing
 
@@ -1733,13 +1793,25 @@ You can view the workflow file at `.github/workflows/docker-image-latest.yml` an
 
 ### The commands
 
+#### With Docker (make test)
+With Watcher started (`make up` or `make dev`), from the `deployment/` directory:
+
+```bash
+make test                     # all the Django unit tests
+make test APP=dns_finder      # one module (any argument of manage.py test)
+```
+
+The tests run in the `watcher` container, against the MySQL of the stack (Django creates and removes its own `test_` database; `make test` allows the Watcher MySQL user to do it). With `make dev`, they test your local code.
+
+#### Without Docker
+
 **IMPORTANT**: All test commands must be executed from the `Watcher/Watcher` directory:
 
 ```bash
 cd Watcher/Watcher
 ```
 
-#### Back-End Tests
+##### Back-End Tests
 To run all Django unit tests:
 
 ```bash
@@ -1804,11 +1876,11 @@ Watcher/
 ## Modify the frontend
 If you need to modify the frontend `/Watcher/Watcher/frontend`:
 
-From `/Watcher/Watcher/`, run the command below:
+- **With Docker**: start Watcher with `make dev` (see [With Docker (make dev)](#with-docker-make-dev)): its `frontend` container runs `npm run dev` for you.
+- **Without Docker**: from `/Watcher/` (the folder of `package.json`), run the command below and let it run in background:
 
-    npm run dev
+        npm run dev
 
-Let this command run in background.
 Now, when modifying the frontend (React 19 + TypeScript + MUI, in `/Watcher/Watcher/frontend/src`), Vite rebuilds it into one file (`/Watcher/Watcher/frontend/static/frontend/main.js`, with `main.css`) that Django serves.
 
 The code is organised by page: `features/<module>/` holds the API calls, the TanStack Query hooks and the components of one page (`features/overview` is the home page), `ui/` the shared building blocks (page header, tables, inspector, world map, charts) and `layouts/AppShell.tsx` the sidebar.
@@ -1817,6 +1889,8 @@ The code is organised by page: `features/<module>/` holds the API calls, the Tan
 
     npm run build
     npm run lint
+
+With Docker, run them in the `frontend` container while `make dev` runs: `docker exec watcher-frontend npm run build` and `docker exec watcher-frontend npm run lint`.
 
 ## Migrations: Change the database schema
 Migrations are Django’s way of propagating changes you make to your models 
@@ -1846,7 +1920,14 @@ The documentation site is built from this `README.md` (cut into pages), and from
 - The pages of the code reference and the home page are written by `docs/build_pages.py` (the `MODULES` list holds one line per module). Write docstrings in the `:param x:` / `:return:` style.
 - The menu is made by `docs/build_pages.py` from `docs/mkdocs.template.yml`.
 
-To see the site while you write:
+To see the site while you write, with Docker, from the `deployment/` directory (nothing to install):
+
+    make docs-serve    # http://localhost:8000, rebuilt when a page changes
+    make docs          # or build it once, into Watcher/docs/site/
+
+After a change of this `README.md`, run the command again: the pages are cut from it when it starts.
+
+Without Docker, from `/Watcher/`:
 
     pip install -r requirements-docs.txt
     cd docs

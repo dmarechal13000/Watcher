@@ -59,11 +59,14 @@ This checks binaries, prepares `.env`, validates directories, updates TLS config
 
 ```bash
 make up
+make dev       # development: local sources, reloaded at each change (see below)
 make down
 make build
 make pull
 make deploy
 make migrate
+make test      # Django unit tests in the running stack (one app: make test APP=dns_finder)
+make docs      # build the documentation site (docs-serve: http://localhost:8000)
 make backup
 make populate-db
 make superuser
@@ -74,6 +77,27 @@ Equivalent manual start:
 
 ```bash
 docker compose --env-file .env up -d
+```
+
+## Development mode
+
+```bash
+make dev
+```
+
+Starts the same stack with `compose.dev.yaml` on top of `docker-compose.yml`:
+
+- `watcher` is built from the local sources (`../Watcher`) instead of the published image, with `DJANGO_DEBUG=True`.
+  `docker compose watch` copies each change of the Python code into the container, and Gunicorn restarts
+  (`GUNICORN_RELOAD`). A change of `requirements.txt` or of the `Dockerfile` rebuilds the image.
+- `frontend` (Node.js 22) runs `npm run dev`: Vite rebuilds the React bundle at each change of
+  `Watcher/frontend/src`, and `watcher` serves the new bundle at once (`WHITENOISE_AUTOREFRESH`). No Node.js is needed
+  on the host. It runs as your user, so the files it writes in the sources (`node_modules`, the bundle) stay yours.
+
+The command stays in the foreground with the logs: stop it with `Ctrl+C`, then `make down`. Without `make`:
+
+```bash
+DEV_UID=$(id -u) DEV_GID=$(id -g) docker compose --env-file .env -f docker-compose.yml -f compose.dev.yaml up --build --watch
 ```
 
 ## Update
@@ -107,6 +131,7 @@ Your instance still runs with the `docker-compose.yml` file at the repository ro
 ```
 .
 ├── docker-compose.yml
+├── compose.dev.yaml        # make dev: local sources, reloaded at each change
 ├── compose_apps.yaml
 ├── compose_databases.yaml
 ├── compose_reverse_proxy.yaml
@@ -116,6 +141,8 @@ Your instance still runs with the `docker-compose.yml` file at the repository ro
 │   ├── check-network.sh
 │   ├── deploy.sh
 │   ├── migrate.sh
+│   ├── test.sh
+│   ├── docs.sh
 │   ├── backup-db.sh
 │   ├── populate-db.sh
 │   ├── create-superuser.sh

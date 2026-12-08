@@ -1,7 +1,7 @@
 # --- Makefile ---
-include .env
+-include .env
 
-.PHONY: help netcheck up down build pull deploy migrate backup populate-db superuser create-certs init
+.PHONY: help netcheck up dev down build pull deploy migrate test docs docs-serve backup populate-db superuser create-certs init
 
 NETCHECK_CMD = ./scripts/check-network.sh
 REPLACE_TLS_CMD = ./scripts/replace-tls.sh
@@ -9,11 +9,15 @@ REPLACE_TLS_CMD = ./scripts/replace-tls.sh
 help:
 	@echo "Available commands:"
 	@echo "  up            - Start services"
+	@echo "  dev           - Start services from the local sources, reloaded at each change (Ctrl+C, then make down)"
 	@echo "  down          - Stop services"
 	@echo "  build         - Build Docker images"
 	@echo "  pull          - Pull Docker images"
 	@echo "  deploy        - Deploy application"
 	@echo "  migrate       - Run database migrations"
+	@echo "  test          - Run the Django unit tests in the running stack (one app: make test APP=dns_finder)"
+	@echo "  docs          - Build the documentation site into ../Watcher/docs/site"
+	@echo "  docs-serve    - Serve the documentation on http://localhost:8000 (DOCS_PORT)"
 	@echo "  backup        - Backup the database"
 	@echo "  populate-db   - Populate database with sample data"
 	@echo "  superuser     - Create a superuser account"
@@ -25,6 +29,12 @@ up:
 	$(REPLACE_TLS_CMD)
 	@echo "Starting services..."
 	@docker compose --env-file .env up -d
+
+dev:
+	$(NETCHECK_CMD)
+	$(REPLACE_TLS_CMD)
+	@echo "Starting services in development mode..."
+	@DEV_UID=$$(id -u) DEV_GID=$$(id -g) docker compose --env-file .env -f docker-compose.yml -f compose.dev.yaml up --build --watch
 
 down:
 	@echo "Stopping services..."
@@ -47,6 +57,15 @@ deploy:
 migrate:
 	@echo "Running migrations..."
 	@./scripts/migrate.sh
+
+test:
+	@./scripts/test.sh $(APP)
+
+docs:
+	@./scripts/docs.sh
+
+docs-serve:
+	@./scripts/docs.sh serve
 
 backup:
 	@echo "Backing up database..."

@@ -51,6 +51,7 @@ body:
       options:
         - Docker Compose (deployment/ folder)
         - Kubernetes / Helm
+        - Docker Compose, development mode (make dev)
         - From the sources (manage.py runserver)
         - Other
     validations:
