@@ -13,6 +13,7 @@ import logging
 import threading
 import time
 from collections import Counter
+from common.telemetry import record_job
 
 from django.utils import timezone
 
@@ -168,6 +169,7 @@ def logged_job(name, logger):
                 logger.log(level, f"CRON TASK done: {name} - {counts} ({duration:.0f}s)"
                                   + (" - stopped by an error" if failed else ""))
                 _record(key, name, started_at, duration, failed, run, error)
+                record_job(key, failed, duration)
         # The scheduler holds this wrapper: it is how a job that has not run yet is still known by its name
         wrapper.job_label = name
         return wrapper

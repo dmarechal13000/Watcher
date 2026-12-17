@@ -1,6 +1,8 @@
 from django.urls import path, include
 from django.contrib import admin
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from common.telemetry import setup_telemetry
+setup_telemetry()
 
 urlpatterns = [
     # OpenAPI schema endpoint (required by Swagger UI)
